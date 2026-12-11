@@ -9,6 +9,26 @@ permissions:
   contents: read
 
 jobs:
+  nix:
+    uses: unmango/ci/.github/workflows/nix-ci.yml@755d205a856dd8a1a0b43c818a9e2b7ca21cd23f
+    permissions:
+      checks: read
+      contents: read
+      pull-requests: write
+      statuses: read
+    secrets:
+      CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+
+  required:
+    needs: [nix, build]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: jq -e 'all(.[]; .result == "success" or .result == "skipped")' <<<"$NEEDS"
+
   build:
     strategy:
       matrix:
@@ -30,22 +50,6 @@ jobs:
           # unreviewed build.
           cachix_auth_token: ${{ github.event_name == 'push' && secrets.CACHIX_AUTH_TOKEN || '' }}
 
-      # Read-only: Go and the rest of nixpkgs come from mangopkgs' pin.
-      - uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
-        with:
-          name: mangopkgs
-
       - run: nix flake check
       # Runs the Go specs in its check phase.
       - run: nix build .#
-
-  # The one check the main ruleset requires (see unmango/github), because
-  # matrix legs cannot be named as required checks.
-  required:
-    if: always()
-    needs: [build]
-    runs-on: ubuntu-latest
-    steps:
-      - env:
-          RESULT: ${{ needs.build.result }}
-        run: test "$RESULT" = success
