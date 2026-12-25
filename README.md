@@ -60,6 +60,8 @@ The shims find unit state in `$NOTSYSTEMD_STATE_DIR`, default `/run/notsystemd`.
   `start`, `enable`, `disable`, `mask`, `unmask`, `daemon-reload` and `reset-failed` succeed without doing anything, since the pod spec decides which units run.
 - `timedatectl` reports NTP as enabled and synchronised, because a container's clock is the node's, and accepts `set-*` without changing anything.
 - `systemd-run` runs its command in place, as `--uid`/`--gid` with `--setenv`, waiting for it under `--wait` or `--pipe` and starting it in the background otherwise.
+  `--scope` is accepted, since a scope runs in place too, and `--property` and `--slice` are ignored.
+  The `--on-*` timer flags, `--timer-property`, `--path-property` and `--socket-property` are refused with exit status 1, because running the command once, now, would report success for a timer that never fires.
 - `sudo` runs its command as `-u`/`-g`, keeping the environment apart from `HOME`, `USER` and `LOGNAME`, and asks for no password.
   Only root can switch users, as with sudo's `-n`.
 
