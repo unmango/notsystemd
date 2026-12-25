@@ -35,9 +35,11 @@ Mount the directory as an `emptyDir` shared by the pod's containers and each can
 - `Environment=` and `EnvironmentFile=` (including `-`), layered over the container's own environment.
 - `RuntimeDirectory=`, `StateDirectory=`, `CacheDirectory=`, `LogsDirectory=`, `ConfigurationDirectory=` and their `*Mode=`, created and owned by the unit's user; the runtime directory is removed on stop.
 - `$NOTIFY_SOCKET` with `READY=1`, `STATUS=`, `MAINPID=`, `RELOADING=1`, `STOPPING=1`, `WATCHDOG=1`, `WATCHDOG=trigger` and `WATCHDOG_USEC=`, accepted from any process (`NotifyAccess=all`).
+  The socket is there for `Type=notify`, for a unit with `WatchdogSec=`, and for one that sets `NotifyAccess=` to anything but `none`.
 - `WatchdogSec=` and `WatchdogSignal=`: a missed ping signals the main process and fails the unit.
 - `TimeoutStartSec=`, `TimeoutStopSec=`, `TimeoutSec=`, `KillMode=` and `KillSignal=`, escalating to `SIGKILL` when a stop times out.
 - `SuccessExitStatus=`, with exit statuses and signal names.
+- `IgnoreSIGPIPE=`, on unless the unit turns it off, so its commands start with `SIGPIPE` ignored as they do under systemd.
 - `LimitNOFILE=`, set on notsystemd itself so every command the unit runs inherits it, and lowered to what the kernel allows as systemd does.
 - Drop-ins from `<unit>.d/*.conf` and from `--drop-in-dir`, and the `%n`, `%N`, `%p`, `%i`, `%t`, `%S`, `%C`, `%L` and `%E` specifiers.
 
