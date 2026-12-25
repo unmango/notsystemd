@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -37,37 +38,29 @@ func Systemctl(e Env, args []string) int {
 	var words []string
 	for i := 0; i < len(args); i++ {
 		a := args[i]
-		// Flags that take a value, as "--flag=value", "--flag value" or "-f value".
-		flagValue := func(long, short string) (string, bool) {
-			if v, ok := strings.CutPrefix(a, long+"="); ok {
-				return v, true
-			}
-			if (a == long || a == short) && i+1 < len(args) {
-				i++
-				return args[i], true
-			}
-			return "", false
+		// An option's value comes as "--flag=value", "--flag value",
+		// "-f value" or "-fvalue".
+		name, value, attached := a, "", false
+		if strings.HasPrefix(a, "--") {
+			name, value, attached = strings.Cut(a, "=")
+		} else if len(a) > 2 && slices.Contains(valueOptions, a[:2]) {
+			name, value, attached = a[:2], a[2:], true
 		}
-		if v, ok := flagValue("--property", "-p"); ok {
-			o.props = append(o.props, strings.Split(v, ",")...)
-			continue
+		if !attached && slices.Contains(valueOptions, name) && i+1 < len(args) {
+			i++
+			value = args[i]
 		}
-		if v, ok := flagValue("--signal", "-s"); ok {
-			sig, err := unit.ParseSignal(v)
+		switch name {
+		case "-p", "--property", "-P":
+			o.props = append(o.props, strings.Split(value, ",")...)
+			o.value = o.value || name == "-P"
+		case "-s", "--signal":
+			sig, err := unit.ParseSignal(value)
 			if err != nil {
 				fmt.Fprintf(e.Stderr, "systemctl: %v\n", err)
 				return 1
 			}
 			o.signal = sig
-			continue
-		}
-		if _, ok := flagValue("--kill-whom", ""); ok {
-			continue
-		}
-		if _, ok := flagValue("--kill-who", ""); ok {
-			continue
-		}
-		switch a {
 		case "-q", "--quiet":
 			o.quiet = true
 		case "--now":
@@ -78,8 +71,8 @@ func Systemctl(e Env, args []string) int {
 			if !strings.HasPrefix(a, "-") {
 				words = append(words, a)
 			}
-			// Everything else (--wait, --no-block, --no-pager, --system,
-			// --plain, --full...) changes nothing here.
+			// Everything else (--wait, --no-block, --no-pager, --type,
+			// --lines...) changes nothing here.
 		}
 	}
 	if len(words) == 0 {
@@ -88,7 +81,7 @@ func Systemctl(e Env, args []string) int {
 	}
 	verb, units := words[0], words[1:]
 	for i, u := range units {
-		units[i] = unitName(u)
+		units[i] = UnitName(u)
 	}
 
 	switch verb {
@@ -121,8 +114,18 @@ func Systemctl(e Env, args []string) int {
 	}
 }
 
-func unitName(arg string) string {
-	if strings.Contains(arg, ".") {
+// valueOptions are the systemctl options that take a value, which is not to
+// be read as the verb or a unit.
+var valueOptions = strings.Fields("-p --property -P -s --signal -t --type --state -n --lines -o --output " +
+	"-H --host -M --machine --job-mode --kill-whom --kill-who --root --image --what --when " +
+	"--check-inhibitors --preset-mode --timestamp --reboot-argument --message --drop-in")
+
+var unitTypes = strings.Fields(".service .socket .target .device .mount .automount .swap .timer .path .slice .scope")
+
+// UnitName completes a unit name as systemctl does: a name that does not end
+// in a unit type is a service, whatever other dots it holds.
+func UnitName(arg string) string {
+	if slices.Contains(unitTypes, filepath.Ext(arg)) {
 		return arg
 	}
 	return arg + ".service"
@@ -132,7 +135,7 @@ func unitName(arg string) string {
 func (e Env) read(name string) (state.Unit, bool, error) {
 	u, err := state.Read(e.StateDir, name)
 	if errors.Is(err, os.ErrNotExist) {
-		return state.Unit{Name: name, ActiveState: "inactive", SubState: "dead"}, false, nil
+		return state.Unit{Name: name, Description: name, ActiveState: "inactive", SubState: "dead", Result: "success"}, false, nil
 	}
 	return u, err == nil, err
 }
@@ -182,7 +185,13 @@ func properties(u state.Unit, found bool) [][2]string {
 	if found {
 		load, fileState = "loaded", "enabled"
 	}
+	// In the order systemctl prints them, which is not the order asked for.
 	return [][2]string{
+		{"MainPID", strconv.Itoa(u.MainPID)},
+		{"StatusText", u.StatusText},
+		{"Result", u.Result},
+		{"ExecMainPID", strconv.Itoa(u.MainPID)},
+		{"ExecMainStatus", strconv.Itoa(u.ExitStatus)},
 		{"Id", u.Name},
 		{"Names", u.Name},
 		{"Description", u.Description},
@@ -190,18 +199,13 @@ func properties(u state.Unit, found bool) [][2]string {
 		{"ActiveState", u.ActiveState},
 		{"SubState", u.SubState},
 		{"UnitFileState", fileState},
-		{"StatusText", u.StatusText},
-		{"MainPID", strconv.Itoa(u.MainPID)},
-		{"ExecMainPID", strconv.Itoa(u.MainPID)},
-		{"ExecMainStatus", strconv.Itoa(u.ExitStatus)},
-		{"Result", u.Result},
 	}
 }
 
 func (e Env) show(units []string, o systemctlOpts) int {
 	var sets [][][2]string
 	if len(units) == 0 {
-		sets = append(sets, [][2]string{{"SystemState", "running"}, {"Version", "notsystemd"}})
+		sets = append(sets, [][2]string{{"Version", "notsystemd"}, {"SystemState", "running"}})
 	}
 	for _, name := range units {
 		u, found, err := e.read(name)
@@ -216,17 +220,10 @@ func (e Env) show(units []string, o systemctlOpts) int {
 		if i > 0 {
 			fmt.Fprintln(e.Stdout)
 		}
-		if len(o.props) > 0 {
-			var picked [][2]string
-			for _, want := range o.props {
-				i := slices.IndexFunc(props, func(p [2]string) bool { return p[0] == want })
-				if i >= 0 {
-					picked = append(picked, props[i])
-				}
-			}
-			props = picked
-		}
 		for _, p := range props {
+			if len(o.props) > 0 && !slices.Contains(o.props, p[0]) {
+				continue
+			}
 			if o.value {
 				fmt.Fprintln(e.Stdout, p[1])
 			} else {

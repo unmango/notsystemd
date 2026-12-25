@@ -161,13 +161,6 @@ func dbusCmd(args []string) int {
 	return 0
 }
 
-func unitName(arg string) string {
-	if strings.Contains(arg, ".") {
-		return arg
-	}
-	return arg + ".service"
-}
-
 func isActiveCmd(args []string) int {
 	fs := flag.NewFlagSet("is-active", flag.ExitOnError)
 	stateDir := fs.String("state-dir", state.DefaultDir, "directory for unit state")
@@ -178,7 +171,7 @@ func isActiveCmd(args []string) int {
 		return 2
 	}
 
-	u, err := state.Read(*stateDir, unitName(fs.Arg(0)))
+	u, err := state.Read(*stateDir, shim.UnitName(fs.Arg(0)))
 	active := "inactive"
 	if err == nil {
 		active = u.ActiveState
@@ -204,7 +197,7 @@ func showCmd(args []string) int {
 		fmt.Fprintln(os.Stderr, "Usage: notsystemd show [flags] UNIT")
 		return 2
 	}
-	u, err := state.Read(*stateDir, unitName(fs.Arg(0)))
+	u, err := state.Read(*stateDir, shim.UnitName(fs.Arg(0)))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 4

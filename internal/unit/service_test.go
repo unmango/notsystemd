@@ -103,9 +103,33 @@ KillSignal=SIGINT
 		Expect(s.TimeoutStart).To(Equal(5 * time.Second))
 	})
 
-	It("requires ExecStart unless oneshot", func() {
+	It("reads signals by name, including the real-time ones", func() {
+		s, err := service("x.service", "[Service]\nExecStart=/a\nKillSignal=SIGRTMIN+3\nWatchdogSignal=RTMAX\nSuccessExitStatus=SIGPIPE ALRM\n")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(s.KillSignal).To(Equal(syscall.Signal(37)))
+		Expect(s.WatchdogSignal).To(Equal(syscall.Signal(64)))
+		Expect(s.SuccessSignals).To(Equal([]syscall.Signal{syscall.SIGPIPE, syscall.SIGALRM}))
+		Expect(unit.SignalName(syscall.SIGUSR2)).To(Equal("SIGUSR2"))
+		_, err = unit.ParseSignal("RTMIN+31")
+		Expect(err).To(HaveOccurred())
+	})
+
+	It("fills in what systemd does for a unit that leaves it out", func() {
+		s, err := service("x.service", "[Service]\nType=forking\nPIDFile=x.pid\nExecStart=/a\n")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(s.Description).To(Equal("x.service"))
+		Expect(s.PIDFile).To(Equal("/run/x.pid"))
+		Expect(s.IgnoreSIGPIPE).To(BeTrue())
+		Expect(s.NotifyAccess).To(BeFalse())
+	})
+
+	It("requires ExecStart unless oneshot, which a unit with neither is", func() {
 		_, err := service("x.service", "[Service]\nType=simple\n")
 		Expect(err).To(MatchError(ContainSubstring("no ExecStart")))
+		s, err := service("x.service", "[Service]\nRemainAfterExit=yes\nExecStop=/a\n")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(s.Type).To(Equal("oneshot"))
+		Expect(s.TimeoutStart).To(BeZero())
 		_, err = service("x.service", "[Service]\nType=oneshot\nExecStartPre=/a\n")
 		Expect(err).NotTo(HaveOccurred())
 	})

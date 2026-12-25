@@ -83,9 +83,21 @@ var _ = Describe("Systemctl", func() {
 	})
 
 	Describe("show", func() {
-		It("prints the properties asked for, in that order", func() {
-			Expect(run("show", "ulp-go", "-p", "StatusText,ActiveState", "--property=MainPID")).To(Equal(0))
-			Expect(stdout.String()).To(Equal("StatusText={\"state\":\"ok\"}\nActiveState=active\nMainPID=42\n"))
+		It("prints the properties asked for, in systemctl's order", func() {
+			Expect(run("show", "ulp-go", "-p", "ActiveState,StatusText", "--property=MainPID")).To(Equal(0))
+			Expect(stdout.String()).To(Equal("MainPID=42\nStatusText={\"state\":\"ok\"}\nActiveState=active\n"))
+		})
+
+		It("takes a property attached to -p, and a bare value with -P", func() {
+			Expect(run("show", "-pSubState", "ulp-go")).To(Equal(0))
+			Expect(run("show", "-P", "ActiveState", "ulp-go")).To(Equal(0))
+			Expect(run("show", "-PMainPID", "ulp-go")).To(Equal(0))
+			Expect(stdout.String()).To(Equal("SubState=running\nactive\n42\n"))
+		})
+
+		It("describes an unknown unit as systemd does", func() {
+			Expect(run("show", "-p", "Description,Result,Id", "com.example.app")).To(Equal(0))
+			Expect(stdout.String()).To(Equal("Result=success\nId=com.example.app.service\nDescription=com.example.app.service\n"))
 		})
 
 		It("prints bare values with --value", func() {
@@ -110,6 +122,11 @@ var _ = Describe("Systemctl", func() {
 			Expect(run("status", "unifi")).To(Equal(3))
 			Expect(run("status", "unifi-protect")).To(Equal(4))
 		})
+	})
+
+	It("does not read an option's value as the verb or a unit", func() {
+		Expect(run("--type", "service", "-o", "json", "is-active", "-n", "0", "--state=active", "ulp-go")).To(Equal(0))
+		Expect(stdout.String()).To(Equal("active\n"))
 	})
 
 	It("restarts a running unit by stopping its notsystemd", func() {
