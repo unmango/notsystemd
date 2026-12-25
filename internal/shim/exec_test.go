@@ -55,6 +55,24 @@ var _ = Describe("ParseSystemdRun", func() {
 		Expect(p.Argv).To(Equal([]string{"job"}))
 		Expect(p.Env).To(ContainElement("A=1"))
 	})
+
+	It("accepts --scope and ignores resource properties", func() {
+		p, err := shim.ParseSystemdRun([]string{"--scope", "--slice=x.slice", "-p", "MemoryMax=1G", "job"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(p.Argv).To(Equal([]string{"job"}))
+	})
+
+	DescribeTable("refuses triggers rather than running the command now",
+		func(args ...string) {
+			_, err := shim.ParseSystemdRun(append(args, "job"))
+			Expect(err).To(MatchError(ContainSubstring("not supported")))
+		},
+		Entry("--on-calendar", "--on-calendar=daily"),
+		Entry("--on-active", "--on-active", "5m"),
+		Entry("--on-clock-change", "--on-clock-change"),
+		Entry("--timer-property", "--timer-property=AccuracySec=1s"),
+		Entry("--path-property", "--path-property=PathExists=/x"),
+	)
 })
 
 var _ = Describe("Exec", func() {
