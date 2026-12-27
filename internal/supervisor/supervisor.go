@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/signal"
 	"os/user"
 	"path/filepath"
 	"slices"
@@ -133,6 +134,11 @@ func (ru *run) prepare() error {
 	} else {
 		syscall.Umask(0o022)
 	}
+	// An ignored signal stays ignored across exec, so every process the unit
+	// runs inherits this as well.
+	if svc.IgnoreSIGPIPE {
+		signal.Ignore(syscall.SIGPIPE)
+	}
 	// Every process the unit runs inherits notsystemd's own limit, which
 	// it only ever holds for this one unit.
 	if svc.NoFile != nil {
@@ -206,7 +212,7 @@ func (ru *run) prepare() error {
 		}
 	}
 
-	if svc.Type == "notify" || svc.Watchdog > 0 {
+	if svc.Type == "notify" || svc.Watchdog > 0 || svc.NotifyAccess {
 		l, err := notify.Listen(filepath.Join(ru.StateDir, svc.Name+".notify"))
 		if err != nil {
 			return fmt.Errorf("notify socket: %w", err)
@@ -312,7 +318,7 @@ func (ru *run) startForking(ctx context.Context) bool {
 		}
 	case <-ctx.Done():
 		ru.killGroup(pid, syscall.SIGKILL)
-		ru.st.Result = "timeout"
+		ru.interrupted(ctx)
 		return false
 	}
 
@@ -337,10 +343,19 @@ func (ru *run) startForking(ctx context.Context) bool {
 		select {
 		case <-ctx.Done():
 			ru.Log.Error("PIDFile= never appeared", "unit", svc.Name, "path", svc.PIDFile)
-			ru.st.Result = "timeout"
+			ru.interrupted(ctx)
 			return false
 		case <-time.After(100 * time.Millisecond):
 		}
+	}
+}
+
+// interrupted records why ctx cut a step short. Only its deadline is a
+// timeout: being told to stop while starting is not a failure to systemd,
+// which leaves the unit inactive.
+func (ru *run) interrupted(ctx context.Context) {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		ru.st.Result = "timeout"
 	}
 }
 
@@ -351,10 +366,14 @@ func (ru *run) awaitReady(ctx context.Context) bool {
 		case ws := <-ru.mainExit:
 			ru.mainExited(ws)
 			ru.Log.Error("exited before it was ready", "unit", ru.Service.Name, "status", describe(ws))
+			// Even a clean exit is a failure before READY=1.
+			if ru.st.Result == "success" {
+				ru.st.Result = "protocol"
+			}
 			return false
 		case <-ctx.Done():
 			ru.Log.Error("never sent READY=1", "unit", ru.Service.Name)
-			ru.st.Result = "timeout"
+			ru.interrupted(ctx)
 			return false
 		case m, ok := <-ru.messages:
 			if !ok {
@@ -498,7 +517,7 @@ func (ru *run) setResultEnv() {
 	}
 	if ru.status.Signaled() {
 		ru.env["EXIT_CODE"] = "killed"
-		ru.env["EXIT_STATUS"] = strings.TrimPrefix(unix(ru.status.Signal()), "SIG")
+		ru.env["EXIT_STATUS"] = strings.TrimPrefix(unit.SignalName(ru.status.Signal()), "SIG")
 	} else {
 		ru.env["EXIT_CODE"] = "exited"
 		ru.env["EXIT_STATUS"] = strconv.Itoa(ru.status.ExitStatus())
@@ -518,7 +537,9 @@ func (ru *run) finish(started bool) int {
 		ru.setState("deactivating", "stop")
 	}
 
-	if started && len(svc.ExecStop) > 0 {
+	// systemd runs ExecStop= to stop a service or after it exits cleanly, and
+	// goes straight to killing what is left of one that failed.
+	if started && ru.st.Result == "success" && len(svc.ExecStop) > 0 {
 		ru.setResultEnv()
 		ru.runAll(stopCtx, svc.ExecStop, "ExecStop")
 	}
@@ -624,7 +645,7 @@ func (ru *run) runAll(ctx context.Context, commands []unit.Command, directive st
 			}
 			ru.Log.Error("timed out", "unit", ru.Service.Name, "directive", directive, "command", c.String())
 			if !c.IgnoreFailure {
-				ru.st.Result = "timeout"
+				ru.interrupted(ctx)
 				return false
 			}
 			continue
@@ -776,23 +797,9 @@ func exitCode(ws syscall.WaitStatus) int {
 
 func describe(ws syscall.WaitStatus) string {
 	if ws.Signaled() {
-		return "killed by " + unix(ws.Signal())
+		return "killed by " + unit.SignalName(ws.Signal())
 	}
 	return "exit status " + strconv.Itoa(ws.ExitStatus())
-}
-
-func unix(sig syscall.Signal) string {
-	for name, s := range map[string]syscall.Signal{
-		"SIGHUP": syscall.SIGHUP, "SIGINT": syscall.SIGINT, "SIGQUIT": syscall.SIGQUIT,
-		"SIGABRT": syscall.SIGABRT, "SIGKILL": syscall.SIGKILL, "SIGSEGV": syscall.SIGSEGV,
-		"SIGPIPE": syscall.SIGPIPE, "SIGTERM": syscall.SIGTERM, "SIGUSR1": syscall.SIGUSR1,
-		"SIGUSR2": syscall.SIGUSR2, "SIGBUS": syscall.SIGBUS,
-	} {
-		if s == sig {
-			return name
-		}
-	}
-	return "signal " + strconv.Itoa(int(sig))
 }
 
 // setNoFile applies a LimitNOFILE= request the way systemd's

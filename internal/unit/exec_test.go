@@ -54,10 +54,24 @@ var _ = Describe("ParseExec", func() {
 	})
 
 	It("expands variables the way systemd does", func() {
-		cmds, err := unit.ParseExec(`/bin/x $OPTS ${ONE}-suffix "$OPTS" pre$ONE $$`)
+		cmds, err := unit.ParseExec(`/bin/x $OPTS ${ONE}-suffix "${OPTS}" pre$ONE $$`)
 		Expect(err).NotTo(HaveOccurred())
 		_, argv := cmds[0].Argv(map[string]string{"OPTS": "-a -b", "ONE": "1"})
-		Expect(argv).To(Equal([]string{"/bin/x", "-a", "-b", "1-suffix", "$OPTS", "pre$ONE", "$"}))
+		Expect(argv).To(Equal([]string{"/bin/x", "-a", "-b", "1-suffix", "-a -b", "pre$ONE", "$"}))
+	})
+
+	It("splits a lone $NAME even in quotes, keeping the words its value quotes", func() {
+		cmds, err := unit.ParseExec(`/bin/x "$OPTS"`)
+		Expect(err).NotTo(HaveOccurred())
+		_, argv := cmds[0].Argv(map[string]string{"OPTS": `-a "b c" d`})
+		Expect(argv).To(Equal([]string{"/bin/x", "-a", "b c", "d"}))
+	})
+
+	It("decodes the escapes systemd knows and keeps the rest as written", func() {
+		cmds, err := unit.ParseExec(`/bin/sed 's/\./-/g' "\$HOME" \x41\102\u00e9 a\tb c\sd \x0`)
+		Expect(err).NotTo(HaveOccurred())
+		_, argv := cmds[0].Argv(nil)
+		Expect(argv).To(Equal([]string{"/bin/sed", `s/\./-/g`, `\$HOME`, "ABé", "a\tb", "c d", `\x0`}))
 	})
 
 	It("leaves variables alone with ':'", func() {

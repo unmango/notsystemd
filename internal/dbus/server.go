@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -471,7 +472,7 @@ func managerProperties() map[string]Variant {
 func (s *Server) read(name string) state.Unit {
 	u, err := state.Read(s.StateDir, name)
 	if err != nil {
-		return state.Unit{Name: name, ActiveState: "inactive", SubState: "dead"}
+		return state.Unit{Name: name, Description: name, ActiveState: "inactive", SubState: "dead"}
 	}
 	return u
 }
@@ -568,19 +569,16 @@ func (s *Server) changed(name string) {
 	}
 	s.mu.Unlock()
 
-	// One signal per interface: a client that finds ActiveState unchanged in
-	// a signal may skip the rest of it.
+	// One signal per interface that changed, carrying all its properties as
+	// systemd's do: a client that finds ActiveState unchanged in a signal may
+	// skip the rest of it, and one that caches properties learns of a new
+	// MainPID or Result only from here.
 	var signals []*Message
-	if u.ActiveState != prev.ActiveState || u.SubState != prev.SubState {
-		signals = append(signals, propertiesChanged(name, ifaceUnit, map[string]Variant{
-			"ActiveState": {"s", u.ActiveState},
-			"SubState":    {"s", u.SubState},
-		}))
-	}
-	if u.StatusText != prev.StatusText {
-		signals = append(signals, propertiesChanged(name, ifaceService, map[string]Variant{
-			"StatusText": {"s", u.StatusText},
-		}))
+	cur, old := unitProperties(u), unitProperties(prev)
+	for _, iface := range []string{ifaceUnit, ifaceService} {
+		if !reflect.DeepEqual(cur[iface], old[iface]) {
+			signals = append(signals, propertiesChanged(name, iface, cur[iface]))
+		}
 	}
 	for _, sig := range signals {
 		for _, c := range clients {

@@ -1,8 +1,10 @@
 package unit
 
 import (
+	"cmp"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -59,6 +61,13 @@ type Service struct {
 	SuccessExitStatuses []int
 	SuccessSignals      []syscall.Signal
 
+	// IgnoreSIGPIPE is IgnoreSIGPIPE=: the unit's processes start with
+	// SIGPIPE ignored, which is systemd's default.
+	IgnoreSIGPIPE bool
+	// NotifyAccess is whether NotifyAccess= asks for a notify socket on its
+	// own, as any value but none does.
+	NotifyAccess bool
+
 	// NoFile is LimitNOFILE=, or nil to inherit the container's limit.
 	NoFile *syscall.Rlimit
 }
@@ -101,17 +110,22 @@ func NewService(name string, f File) (*Service, error) {
 	}
 
 	s := &Service{
-		Name:           name,
+		Name: name,
+		// systemd describes a unit with no Description= by its name.
+		Description:    name,
 		Type:           "simple",
 		KillMode:       "control-group",
 		KillSignal:     syscall.SIGTERM,
 		WatchdogSignal: syscall.SIGABRT,
 		TimeoutStart:   DefaultTimeout,
 		TimeoutStop:    DefaultTimeout,
+		IgnoreSIGPIPE:  true,
 		Directories:    map[string][]string{},
 		DirectoryModes: map[string]uint32{},
 	}
-	s.Description, _ = f.Value("Unit", "Description")
+	if v, _ := f.Value("Unit", "Description"); v != "" {
+		s.Description = spec.Replace(v)
+	}
 
 	if v := get("Type"); v != "" {
 		switch v {
@@ -125,17 +139,18 @@ func NewService(name string, f File) (*Service, error) {
 			return nil, fmt.Errorf("%s: unsupported Type=%s", name, v)
 		}
 	}
-	// systemd disables the start timeout of a oneshot unit unless the unit
-	// sets one; TimeoutStartSec= and TimeoutSec= below still override this.
-	if s.Type == "oneshot" {
-		s.TimeoutStart = 0
-	}
-
 	var err error
 	if s.RemainAfterExit, err = parseBool(get("RemainAfterExit")); err != nil {
 		return nil, fmt.Errorf("%s: RemainAfterExit: %w", name, err)
 	}
-	s.PIDFile = get("PIDFile")
+	// systemd resolves a relative PIDFile= against /run.
+	if s.PIDFile = get("PIDFile"); s.PIDFile != "" && !filepath.IsAbs(s.PIDFile) {
+		s.PIDFile = filepath.Join("/run", s.PIDFile)
+	}
+	if s.IgnoreSIGPIPE, err = parseBool(cmp.Or(get("IgnoreSIGPIPE"), "yes")); err != nil {
+		return nil, fmt.Errorf("%s: IgnoreSIGPIPE: %w", name, err)
+	}
+	s.NotifyAccess = !slices.Contains([]string{"", "none"}, get("NotifyAccess"))
 
 	for key, dst := range map[string]*[]Command{
 		"ExecStartPre":  &s.ExecStartPre,
@@ -152,6 +167,16 @@ func NewService(name string, f File) (*Service, error) {
 			}
 			*dst = append(*dst, commands...)
 		}
+	}
+	// A unit with neither Type= nor ExecStart= is a oneshot, for the sake of
+	// its ExecStop=.
+	if len(s.ExecStart) == 0 && len(s.ExecStop) > 0 && get("Type") == "" {
+		s.Type = "oneshot"
+	}
+	// systemd disables the start timeout of a oneshot unit unless the unit
+	// sets one; TimeoutStartSec= and TimeoutSec= below still override this.
+	if s.Type == "oneshot" {
+		s.TimeoutStart = 0
 	}
 	if len(s.ExecStart) == 0 && s.Type != "oneshot" {
 		return nil, fmt.Errorf("%s: no ExecStart=", name)
@@ -391,24 +416,40 @@ func ParseDuration(v string) (time.Duration, error) {
 	return total, nil
 }
 
-var signals = map[string]syscall.Signal{
-	"SIGABRT": syscall.SIGABRT, "SIGHUP": syscall.SIGHUP, "SIGINT": syscall.SIGINT,
-	"SIGKILL": syscall.SIGKILL, "SIGQUIT": syscall.SIGQUIT, "SIGTERM": syscall.SIGTERM,
-	"SIGUSR1": syscall.SIGUSR1, "SIGUSR2": syscall.SIGUSR2, "SIGWINCH": syscall.SIGWINCH,
-	"SIGCONT": syscall.SIGCONT, "SIGSTOP": syscall.SIGSTOP,
-}
+// signalNames lists Linux's signals in order, so that a name's index is its
+// number less one. The numbers are those of amd64 and arm64.
+var signalNames = strings.Fields("HUP INT QUIT ILL TRAP ABRT BUS FPE KILL USR1 SEGV USR2 PIPE ALRM TERM " +
+	"STKFLT CHLD CONT STOP TSTP TTIN TTOU URG XCPU XFSZ VTALRM PROF WINCH IO PWR SYS")
 
-// ParseSignal parses a signal name with or without its SIG prefix, or a
-// signal number.
+// The real-time signals, which are named by their distance from either end.
+const sigRTMin, sigRTMax = 34, 64
+
+// ParseSignal parses a signal name with or without its SIG prefix, such as
+// "SIGTERM" or "RTMIN+3", or a signal number.
 func ParseSignal(v string) (syscall.Signal, error) {
 	if n, err := strconv.Atoi(v); err == nil {
 		return syscall.Signal(n), nil
 	}
-	if !strings.HasPrefix(v, "SIG") {
-		v = "SIG" + v
+	name := strings.TrimPrefix(v, "SIG")
+	if i := slices.Index(signalNames, name); i >= 0 {
+		return syscall.Signal(i + 1), nil
 	}
-	if s, ok := signals[v]; ok {
-		return s, nil
+	for prefix, base := range map[string]int{"RTMIN": sigRTMin, "RTMAX": sigRTMax} {
+		if off, ok := strings.CutPrefix(name, prefix); ok {
+			// The sign is part of the offset: RTMIN+3, RTMAX-1.
+			n, err := strconv.Atoi(cmp.Or(off, "0"))
+			if err == nil && base+n >= sigRTMin && base+n <= sigRTMax {
+				return syscall.Signal(base + n), nil
+			}
+		}
 	}
 	return 0, fmt.Errorf("unknown signal %q", v)
+}
+
+// SignalName is the name systemd logs a signal by, such as "SIGTERM".
+func SignalName(sig syscall.Signal) string {
+	if sig >= 1 && int(sig) <= len(signalNames) {
+		return "SIG" + signalNames[sig-1]
+	}
+	return "signal " + strconv.Itoa(int(sig))
 }

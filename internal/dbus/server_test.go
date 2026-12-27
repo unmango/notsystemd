@@ -141,11 +141,11 @@ var _ = Describe("Server", func() {
 		Expect(xml).To(ContainSubstring(`<signal name="PropertiesChanged">`))
 	})
 
-	It("signals ActiveState and StatusText changes separately", func() {
+	It("signals each changed interface separately, with all its properties", func() {
 		client.call("org.freedesktop.systemd1", "/org/freedesktop/systemd1",
 			"org.freedesktop.systemd1.Manager", "Subscribe", "")
 		Expect(state.Write(dir, state.Unit{
-			Name: "ulp-go.service", ActiveState: "active", SubState: "running", StatusText: `{"ok":true}`,
+			Name: "ulp-go.service", ActiveState: "active", SubState: "running", StatusText: `{"ok":true}`, MainPID: 42,
 		})).To(Succeed())
 
 		unit := client.signal()
@@ -158,7 +158,10 @@ var _ = Describe("Server", func() {
 
 		service := client.signal()
 		Expect(service.Body[0]).To(Equal("org.freedesktop.systemd1.Service"))
-		Expect(service.Body[1]).To(Equal([]any{dbus.DictEntry{Key: "StatusText", Value: dbus.Variant{Sig: "s", Value: `{"ok":true}`}}}))
+		Expect(service.Body[1]).To(ContainElements(
+			dbus.DictEntry{Key: "StatusText", Value: dbus.Variant{Sig: "s", Value: `{"ok":true}`}},
+			dbus.DictEntry{Key: "MainPID", Value: dbus.Variant{Sig: "u", Value: uint32(42)}},
+		))
 	})
 
 	It("refuses a unit name that leaves the state directory", func() {

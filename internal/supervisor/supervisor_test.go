@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -254,6 +255,52 @@ ExecStart=%SELF
 `)
 		Expect(h.exitCode()).NotTo(Equal(0))
 		Expect(h.state().Result).To(Equal("timeout"))
+	})
+
+	It("fails a notify service that exits before it is ready, even cleanly", func() {
+		h := start("[Service]\nType=notify\nExecStart=true\n")
+		Expect(h.exitCode()).NotTo(Equal(0))
+		Expect(h.state().Result).To(Equal("protocol"))
+	})
+
+	It("does not count being stopped while starting as a failure", func() {
+		h := start(`
+[Service]
+Type=notify
+Environment=NOTSYSTEMD_HELPER=never-ready
+ExecStart=%SELF
+`)
+		Eventually(func() string { return h.state().SubState }).Should(Equal("start"))
+		h.cancel()
+		Expect(h.exitCode()).To(Equal(0))
+		Expect(h.activeState()).To(Equal("inactive"))
+	})
+
+	It("skips ExecStop when the main process failed", func() {
+		h := start(`
+[Service]
+ExecStart=/bin/sh -c 'exit 9'
+ExecStop=/bin/sh -c 'echo ran > %D/stop'
+ExecStopPost=/bin/sh -c 'echo $SERVICE_RESULT > %D/stoppost'
+`)
+		Expect(h.exitCode()).To(Equal(9))
+		Expect(h.file("stop")).To(BeEmpty())
+		Expect(h.file("stoppost")).To(Equal("exit-code"))
+	})
+
+	It("starts commands with SIGPIPE ignored and, under NotifyAccess, a notify socket", func() {
+		h := start(`
+[Service]
+Type=oneshot
+NotifyAccess=all
+ExecStart=/bin/sh -c 'while read k v; do [ "$k" = SigIgn: ] && echo $v > %D/ignored; done < /proc/self/status; true'
+ExecStart=/bin/sh -c 'test -S "$NOTIFY_SOCKET" && echo yes > %D/socket'
+`)
+		Expect(h.exitCode()).To(Equal(0))
+		ignored, err := strconv.ParseUint(h.file("ignored"), 16, 64)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(ignored & (1 << (syscall.SIGPIPE - 1))).NotTo(BeZero())
+		Expect(h.file("socket")).To(Equal("yes"))
 	})
 
 	It("fails a service that stops pinging its watchdog", func() {

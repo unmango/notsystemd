@@ -3,6 +3,7 @@ package unit
 import (
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 )
 
@@ -26,8 +27,8 @@ type Command struct {
 // Word is one word of a command line.
 type Word struct {
 	Text string
-	// Splits marks an unquoted word that is exactly "$NAME", which expands to
-	// the variable's value split on whitespace.
+	// Splits marks a word that is exactly "$NAME", quoted or not, which
+	// expands to the variable's value split into words.
 	Splits bool
 }
 
@@ -52,6 +53,10 @@ func ParseExec(value string) ([]Command, error) {
 			}
 			current = nil
 			continue
+		}
+		// A word that is only an escaped semicolon is a literal ";".
+		if w.Text == `\;` {
+			w.Text = ";"
 		}
 		current = append(current, w.Word)
 	}
@@ -100,7 +105,7 @@ func (c Command) Argv(env map[string]string) (string, []string) {
 		case c.NoExpand:
 			argv = append(argv, w.Text)
 		case w.Splits:
-			argv = append(argv, strings.Fields(env[w.Text[1:]])...)
+			argv = append(argv, splitValue(env[w.Text[1:]])...)
 		default:
 			argv = append(argv, expand(w.Text, env))
 		}
@@ -122,6 +127,20 @@ func (c Command) String() string {
 		words[i] = w.Text
 	}
 	return strings.Join(words, " ")
+}
+
+// splitValue splits a variable's value the way systemd does for "$NAME":
+// like a command line, so quotes inside the value group words.
+func splitValue(v string) []string {
+	words, err := splitWords(v)
+	if err != nil {
+		return strings.Fields(v)
+	}
+	out := make([]string, len(words))
+	for i, w := range words {
+		out[i] = w.Text
+	}
+	return out
 }
 
 // expand replaces ${NAME} with its value and $$ with $. A bare $NAME inside a
@@ -169,7 +188,7 @@ func splitWords(s string) ([]word, error) {
 		if inWord {
 			text := b.String()
 			words = append(words, word{
-				Word:   Word{Text: text, Splits: !quoted && isVarRef(text)},
+				Word:   Word{Text: text, Splits: isVarRef(text)},
 				quoted: quoted,
 			})
 		}
@@ -191,9 +210,10 @@ func splitWords(s string) ([]word, error) {
 			if i+1 >= len(s) {
 				return nil, fmt.Errorf("%q: trailing backslash", s)
 			}
-			i++
-			b.WriteString(unescape(s[i]))
-			// An escaped character is literal: `\;` is not a separator.
+			text, n := unescape(s[i+1:])
+			b.WriteString(text)
+			i += n
+			// An escaped character is literal: `\x3b` is not a separator.
 			inWord, quoted = true, true
 		default:
 			b.WriteByte(c)
@@ -207,27 +227,35 @@ func splitWords(s string) ([]word, error) {
 	return words, nil
 }
 
-func unescape(c byte) string {
-	switch c {
-	case 'n':
-		return "\n"
-	case 't':
-		return "\t"
-	case 'r':
-		return "\r"
-	case 'a':
-		return "\a"
-	case 'b':
-		return "\b"
-	case 'f':
-		return "\f"
-	case 'v':
-		return "\v"
-	case 's':
-		return " "
-	default:
-		return string(c)
+// unescape decodes the escape that follows a backslash at the start of s
+// and reports how many bytes of s it used. systemd keeps an escape it does
+// not know, backslash included, so a regular expression such as `\.` reaches
+// the command as written.
+func unescape(s string) (string, int) {
+	if i := strings.IndexByte(`abfnrtvs\"'`, s[0]); i >= 0 {
+		return "\a\b\f\n\r\t\v \\\"'"[i : i+1], 1
 	}
+	start, digits, base := 1, 0, 16
+	switch s[0] {
+	case 'x':
+		digits = 2
+	case 'u':
+		digits = 4
+	case 'U':
+		digits = 8
+	case '0', '1', '2', '3':
+		start, digits, base = 0, 3, 8
+	}
+	if digits > 0 && start+digits <= len(s) {
+		// systemd refuses an escaped NUL, which leaves it an unknown escape.
+		if n, err := strconv.ParseUint(s[start:start+digits], base, 32); err == nil && n != 0 {
+			if base == 8 || s[0] == 'x' {
+				return string([]byte{byte(n)}), start + digits
+			}
+			return string(rune(n)), start + digits
+		}
+	}
+	return `\` + s[:1], 1
 }
 
 func isVarRef(s string) bool {
