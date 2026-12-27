@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"os/user"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -102,7 +103,9 @@ func checkArgv(p Plan) error {
 // ParseSystemdRun turns systemd-run's arguments into a Plan: the command runs
 // in place, as the --uid and --gid given, with --setenv added. Without --wait
 // or --pipe it runs in the background, as systemd-run returns once the unit
-// has started.
+// has started. --scope is accepted, since a scope runs in place anyway, and
+// --property and --slice are ignored. A trigger is refused: running a timer's
+// command once, now, would report success for something that never happens.
 func ParseSystemdRun(args []string) (Plan, error) {
 	var p Plan
 	wait := false
@@ -118,11 +121,14 @@ func ParseSystemdRun(args []string) (Plan, error) {
 			break
 		}
 		name, v, hasValue := strings.Cut(a, "=")
+		if strings.HasPrefix(name, "--on-") || slices.Contains([]string{"--timer-property", "--path-property", "--socket-property"}, name) {
+			return p, fmt.Errorf("%s is not supported: notsystemd runs no timer, path or socket units", name)
+		}
 		takes := map[string]bool{
 			"--unit": true, "-u": true, "--property": true, "-p": true,
 			"--uid": true, "--gid": true, "--setenv": true, "-E": true,
 			"--description": true, "--slice": true, "--working-directory": true,
-			"--nice": true, "--service-type": true, "--on-calendar": true,
+			"--nice": true, "--service-type": true,
 		}
 		if takes[name] && !hasValue {
 			if i+1 >= len(args) {
