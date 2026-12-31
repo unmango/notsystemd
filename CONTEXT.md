@@ -35,6 +35,10 @@ _Avoid_: command, operation, job
 **Delegation**:
 The kubernetes backend carrying out an Action by having the target unit's own container perform it through the pod backend, so the unit sees exactly what it would see in its own pod.
 
+**Published state**:
+What a supervisor reports about its unit that the cluster cannot see for itself, such as the service's `STATUS=` text, mirrored onto the unit's pod. It describes one run of the container and is ignored once that run ends.
+_Avoid_: status (ambiguous with pod status)
+
 **Transient run**:
 A command started on request, as `systemd-run` does, rather than a unit the pod spec declares. It is not an Action on a unit.
 
@@ -42,6 +46,7 @@ A command started on request, as `systemd-run` does, rather than a unit the pod 
 
 - A **Supervisor** runs exactly one **Unit**.
 - A **Shim** reaches **Units** only through a **Backend**, and changes them only by sending it an **Action**.
+- The **Kubernetes backend** reads a **Unit**'s lifecycle from pod status and overlays its **Published state** while the run that published it is still running.
 - The **Pod backend** reaches **Units** in its own pod; the **Kubernetes backend** reaches **Units** across the cluster.
 
 ## Flagged ambiguities
